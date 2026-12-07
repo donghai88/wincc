@@ -4,6 +4,8 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 本分支 `product/trough` 默认只呈现铁水沟视觉仿真数字孪生。其它业务模块的源码仍保留，共享修复从 `product/integrated` 合并。`npm run dev` 和 `npm run build` 已固定为铁水沟。
 
+> **现场中文名**：陕西龙门、陕西龙钢（同指本分支）。不要写成「山西龙钢」。
+
 ## 本地启动
 
 ```bash

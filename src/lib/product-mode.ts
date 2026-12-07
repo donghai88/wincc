@@ -5,6 +5,7 @@ import type { DeviceType } from '@/types/template';
  * 未设置或不是已知模式时，使用 branchDefaultProductMode。
  * 本分支 product/trough 未设置或设置了未知模式时，默认只呈现铁水沟。
  * npm run dev / npm run build 会显式写入 NEXT_PUBLIC_PRODUCT_MODE=trough。
+ * 现场中文名：陕西龙门、陕西龙钢（同指本分支）；不是「山西龙钢」。
  */
 export type ProductMode = 'trough' | 'ladle-recognition' | 'benxi-ladle';
 
@@ -19,7 +20,7 @@ const ladleVendorName = '西安豪克电子有限公司';
 const demoVendorName = '天津市瑞海电子科技有限公司';
 
 const productConfigs: Record<ProductMode, ProductConfig> = {
-  // 当前“铁水沟”产品对应视觉仿真数字孪生模块。
+  // 铁水沟视觉仿真数字孪生；现场对应陕西龙门 / 陕西龙钢（勿称山西龙钢）。
   trough: {
     deviceType: 'hot-metal-trough-sim',
     title: '铁水沟视觉仿真数字孪生',
