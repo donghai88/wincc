@@ -1,5 +1,8 @@
 'use client';
 
+import { useTroughLocations } from '@/hooks/useTroughLocations';
+
+import { getTroughMonitorPoint } from "@/data/trough-monitor-points";
 import { useState, useEffect } from 'react';
 import {
   buildApiUrl,
@@ -18,6 +21,7 @@ type ThermalCameraFeedStatus = 'online' | 'standby';
 type ApiStatus = 'idle' | 'loading' | 'success' | 'mock' | 'fallback' | 'error';
 
 interface ThermalCameraFeed {
+  locationId?: string;
   slot: number;
   displayName: string;
   deviceId: string;
@@ -66,6 +70,7 @@ const documentThermalCameraFeeds: ThermalCameraFeed[] = Array.from({ length: 16 
 
   return {
     slot: index + 1,
+    locationId: `loc_${index + 1}`,
     displayName: source?.displayName ?? `${index + 3}_1`,
     deviceId,
     channelId: deviceId ? `${deviceId}_0` : '',
@@ -130,7 +135,10 @@ const normalizeThermalCameraFeeds = (payload: unknown): ThermalCameraFeed[] => {
 
     return {
       slot: index + 1,
-      displayName: readString(record, 'displayName') || readString(record, 'name') || `${index + 3}_1`,
+      locationId: getTroughMonitorPoint(readString(record, 'locationId'))?.locationId
+        ?? getTroughMonitorPoint(readString(record, 'id'))?.locationId
+        ?? getTroughMonitorPoint(readString(record, 'displayName'))?.locationId,
+      displayName: readString(record, 'displayName') || readString(record, 'locationName') || readString(record, 'name') || `${index + 3}_1`,
       deviceId,
       channelId: readString(record, 'channelId') || (deviceId ? `${deviceId}_0` : ''),
       streamId,
@@ -416,6 +424,7 @@ function renderThermalCameraCard(
 }
 
 export default function MonitorCenter() {
+  const locations = useTroughLocations();
   const [thermalCameraFeeds, setThermalCameraFeeds] = useState<ThermalCameraFeed[]>(() => documentThermalCameraFeeds);
   const [thermalCameraStatus, setThermalCameraStatus] = useState<ApiStatus>('idle');
   const [thermalCameraMessage, setThermalCameraMessage] = useState('');
@@ -443,6 +452,7 @@ export default function MonitorCenter() {
       try {
         const response = await fetch(buildApiUrl('/device/live'), {
           method: 'GET',
+          cache: 'no-store',
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
@@ -454,7 +464,7 @@ export default function MonitorCenter() {
         const payload = await response.json() as unknown;
         setThermalCameraFeeds(normalizeThermalCameraFeeds(payload));
         setThermalCameraStatus('success');
-      } catch (error) {
+      } catch {
         if (controller.signal.aborted) return;
 
         if (canUseMockData) {
@@ -684,7 +694,11 @@ export default function MonitorCenter() {
         </div>
 
         <div className="monitor-center-grid">
-          {thermalCameraFeeds.map((camera) => renderThermalCameraCard(camera, thermalCameraEnabled, toggleThermalCamera))}
+          {thermalCameraFeeds.map((camera) => renderThermalCameraCard(
+            camera.locationId ? { ...camera, displayName: locations.names[camera.locationId] } : camera,
+            thermalCameraEnabled,
+            toggleThermalCamera,
+          ))}
         </div>
       </section>
     </>
