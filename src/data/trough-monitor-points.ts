@@ -1,7 +1,7 @@
 /**
  * 铁水沟数字孪生 16 个监控点。
  * 与服务端对照只用 locationId（loc_1～loc_16）。locationName 是初始显示名，
- * 推送里若带了新名称，画面改用推送名称。
+ * 业务名称由点位列表提供，温度推送不覆盖名称。
  */
 export interface TroughMonitorPoint {
   locationId: string;

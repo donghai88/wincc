@@ -1,5 +1,8 @@
 'use client';
 
+import TroughLocationManager from '@/components/TroughLocationManager';
+import { useTroughLocations } from '@/hooks/useTroughLocations';
+
 import dynamic from 'next/dynamic';
 import { useMemo } from 'react';
 import {
@@ -76,7 +79,11 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
   const modbusFeed = useModbusTemperatureFeed();
   const businessAlarmFeed = useBusinessAlarmFeed();
   const modbusPoint = modbusFeed.point;
-  const modbusPoints = modbusFeed.points;
+  const locations = useTroughLocations();
+  const modbusPoints = useMemo(() => modbusFeed.points.map(point => ({
+    ...point,
+    locationName: locations.names[normalizeTroughLocationId(point.locationId)] ?? point.locationName,
+  })), [locations.names, modbusFeed.points]);
   const businessAlarm = businessAlarmFeed.alarm;
   const isModbusDisconnected = modbusFeed.status === 'error';
   const isModbusRetrying = modbusFeed.status === 'retrying';
@@ -114,13 +121,13 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
         label: formatPointLabel(monitorPoint.locationId),
         temperature: live?.temperature,
         receivedAt: live?.receivedAt,
-        locationName: live?.locationName.trim() || monitorPoint.locationName,
+        locationName: locations.names[monitorPoint.locationId],
         isLive: Boolean(live),
         isLatest: latestLocationId === monitorPoint.locationId,
         isAlarm: alarmLocationId === monitorPoint.locationId,
       };
     })
-  ), [alarmLocationId, latestLocationId, pointsById]);
+  ), [alarmLocationId, latestLocationId, pointsById, locations.names]);
 
   const liveCount = pointRows.filter((row) => row.isLive).length;
 
@@ -191,7 +198,7 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
           <section className={styles.statusPanel}>
             <div className={styles.panelHeader}>
               <strong>资源状态</strong>
-              <span className={styles.panelHint}>16 测点总览</span>
+              <TroughLocationManager locations={locations} />
             </div>
 
             <div className={styles.statusStrip} aria-label="连接概览" data-status={isBusinessAlarmActive ? 'alarm' : modbusFeed.status}>
@@ -235,7 +242,7 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
                   data-latest={row.isLatest ? 'true' : 'false'}
                   data-alarm={row.isAlarm ? 'true' : 'false'}
                 >
-                  <span>{row.locationName}</span>
+                  <span title={row.locationName}>{row.locationName}</span>
                   <strong>
                     {row.temperature !== undefined ? row.temperature.toFixed(1) : '--'}
                     <small>°C</small>
