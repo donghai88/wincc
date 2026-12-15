@@ -17,6 +17,8 @@
     "build:local-backend": "NEXT_PUBLIC_PRODUCT_MODE=trough NEXT_PUBLIC_API_MOCK_MODE=off NEXT_PUBLIC_API_BASE_URL=/api NEXT_PUBLIC_WS_BASE_URL= next build --webpack",
     "docker:build": "npm run build && docker build -t wincc:trough .",
     "docker:build:local-backend": "npm run build:local-backend && docker build -t wincc:trough-local-backend .",
+    "obfuscate:out": "node scripts/obfuscate-out.mjs",
+    "docker:build:local-backend:obfuscated": "npm run build:local-backend && npm run obfuscate:out && docker build --platform linux/amd64 -f Dockerfile.serve-static -t wincc:trough-local-backend-obfuscated .",
     "docker:run": "docker run --rm -p 3001:8080 wincc:trough",
     "start": "node scripts/serve-static.mjs",
     "test:e2e:api": "node scripts/e2e-api-smoke.mjs",
@@ -49,6 +51,7 @@
     "@types/ws": "^8.18.1",
     "eslint": "^9",
     "eslint-config-next": "16.2.4",
+    "javascript-obfuscator": "^4.1.1",
     "playwright": "^1.62.1",
     "tailwindcss": "^4",
     "typescript": "^5"
