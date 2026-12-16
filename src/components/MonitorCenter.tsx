@@ -1,5 +1,8 @@
 'use client';
 
+import { useTroughLocations } from '@/hooks/useTroughLocations';
+
+import { DONGHUA_CAMERAS, getTroughMonitorPoint } from "@/data/trough-monitor-points";
 import { useState, useEffect } from 'react';
 import {
   buildApiUrl,
@@ -18,6 +21,8 @@ type ThermalCameraFeedStatus = 'online' | 'standby';
 type ApiStatus = 'idle' | 'loading' | 'success' | 'mock' | 'fallback' | 'error';
 
 interface ThermalCameraFeed {
+  pointNames?: string;
+  unidentified?: boolean;
   slot: number;
   displayName: string;
   deviceId: string;
@@ -59,7 +64,7 @@ const buildThermalStreamUrls = (streamId: string) => ({
   rtsp: streamId ? `rtsp://192.168.1.202:8554/rtp/${streamId}` : '',
 });
 
-const THERMAL_CAMERA_COUNT = DOCUMENT_THERMAL_CAMERA_STREAMS.length;
+const THERMAL_CAMERA_COUNT = DONGHUA_CAMERAS.length;
 
 const documentThermalCameraFeeds: ThermalCameraFeed[] = Array.from({ length: THERMAL_CAMERA_COUNT }, (_, index) => {
   const source = DOCUMENT_THERMAL_CAMERA_STREAMS[index];
@@ -114,10 +119,23 @@ const normalizeThermalCameraFeeds = (payload: unknown): ThermalCameraFeed[] => {
     throw new Error('热成像列表接口返回结构不符合文档：应为数组');
   }
 
-  return Array.from({ length: THERMAL_CAMERA_COUNT }, (_, index) => {
-    const record = typeof data[index] === 'object' && data[index] !== null
-      ? data[index] as Record<string, unknown>
-      : {};
+  // Prefer explicit device identity. Only fall back to row order for unkeyed feeds.
+  const slots = new Map<number, Record<string, unknown>>();
+  const unkeyed: Record<string, unknown>[] = [];
+  for (const row of data) {
+    if (!row || typeof row !== 'object') continue;
+    const ip = ['ip', 'deviceIp', 'cameraIp', 'deviceIP', 'displayName', 'name']
+      .map(key => readString(row, key)).find(value => DONGHUA_CAMERAS.some(camera => camera.ip === value));
+    const slot = DONGHUA_CAMERAS.find(camera => camera.ip === ip)?.slot
+      ?? ['locationId', 'id', 'displayName'].map(key => getTroughMonitorPoint(readString(row, key))?.slot).find(Boolean);
+    if (slot) {
+      if (!slots.has(slot)) slots.set(slot, row);
+    } else unkeyed.push(row);
+  }
+
+  return DONGHUA_CAMERAS.map(({slot}, index) => {
+    const matched = slots.get(slot);
+    const record = matched ?? unkeyed.shift() ?? {};
     const streamId = extractStreamId(record);
     const deviceId = readString(record, 'deviceId') || readString(record, 'deviceID');
     const webrtc = readString(record, 'webrtc');
@@ -132,7 +150,8 @@ const normalizeThermalCameraFeeds = (payload: unknown): ThermalCameraFeed[] => {
 
     return {
       slot: index + 1,
-      displayName: readString(record, 'displayName') || readString(record, 'name') || `${index + 3}_1`,
+      unidentified: !matched && isConfigured,
+      displayName: readString(record, 'displayName') || readString(record, 'locationName') || readString(record, 'name') || `${index + 3}_1`,
       deviceId,
       channelId: readString(record, 'channelId') || (deviceId ? `${deviceId}_0` : ''),
       streamId,
@@ -241,8 +260,8 @@ function renderThermalCameraCard(
                   textOverflow: 'ellipsis',
                 }}
               >
-                通道 {String(camera.slot).padStart(2, '0')}
-                {camera.channelId ? ` · ${camera.channelId}` : ' · 未分配'}
+                <span title={camera.pointNames}>通道 {String(camera.slot).padStart(2, '0')}
+                 · {camera.pointNames}</span>
               </div>
             </div>
           </div>
@@ -418,7 +437,8 @@ function renderThermalCameraCard(
 }
 
 export default function MonitorCenter() {
-  const [thermalCameraFeeds, setThermalCameraFeeds] = useState<ThermalCameraFeed[]>(() => documentThermalCameraFeeds);
+  const locations = useTroughLocations();
+  const [thermalCameraFeeds, setThermalCameraFeeds] = useState<ThermalCameraFeed[]>(() => isMockOnly ? documentThermalCameraFeeds : normalizeThermalCameraFeeds([]));
   const [thermalCameraStatus, setThermalCameraStatus] = useState<ApiStatus>('idle');
   const [thermalCameraMessage, setThermalCameraMessage] = useState('');
   const [thermalCameraEnabled, setThermalCameraEnabled] = useState<Record<number, boolean>>(() =>
@@ -445,6 +465,7 @@ export default function MonitorCenter() {
       try {
         const response = await fetch(buildApiUrl('/device/live'), {
           method: 'GET',
+          cache: 'no-store',
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
@@ -454,9 +475,13 @@ export default function MonitorCenter() {
         }
 
         const payload = await response.json() as unknown;
-        setThermalCameraFeeds(normalizeThermalCameraFeeds(payload));
+        const feeds = normalizeThermalCameraFeeds(payload);
+        setThermalCameraFeeds(feeds);
+        if (feeds.some(feed => feed.unidentified)) {
+          setThermalCameraMessage('部分视频缺少对应的摄像头 IP 或测点编号，暂不显示关联测点');
+        }
         setThermalCameraStatus('success');
-      } catch (error) {
+      } catch {
         if (controller.signal.aborted) return;
 
         if (canUseMockData) {
@@ -486,7 +511,7 @@ export default function MonitorCenter() {
   const onlineCount = thermalCameraFeeds.filter((camera) => camera.status === 'online' && (thermalCameraEnabled[camera.slot] ?? true)).length;
   const standbyCount = thermalCameraFeeds.filter((camera) => camera.status === 'standby' && (thermalCameraEnabled[camera.slot] ?? true)).length;
   const pausedCount = thermalCameraFeeds.length - onlineCount - standbyCount;
-  const thermalStatusText = thermalCameraStatus === 'loading'
+  const thermalStatusText = isMockOnly ? '模拟数据' : thermalCameraStatus === 'loading'
     ? '查询中'
     : thermalCameraStatus === 'success'
       ? '已加载'
@@ -542,7 +567,7 @@ export default function MonitorCenter() {
 .monitor-center-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-template-rows: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
   gap: 12px;
   flex: 1;
   min-height: 0;
@@ -686,7 +711,15 @@ export default function MonitorCenter() {
         </div>
 
         <div className="monitor-center-grid">
-          {thermalCameraFeeds.map((camera) => renderThermalCameraCard(camera, thermalCameraEnabled, toggleThermalCamera))}
+          {thermalCameraFeeds.map((camera) => renderThermalCameraCard(
+            camera.unidentified ? { ...camera, pointNames: "测点待确认" } : {
+              ...camera,
+              displayName: DONGHUA_CAMERAS[camera.slot - 1].flow + ' · ' + DONGHUA_CAMERAS[camera.slot - 1].ip,
+              pointNames: DONGHUA_CAMERAS[camera.slot - 1].points.map(p => locations.names[p.locationId]).join(' / '),
+            },
+            thermalCameraEnabled,
+            toggleThermalCamera,
+          ))}
         </div>
       </section>
     </>
