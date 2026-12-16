@@ -25,6 +25,7 @@ import {
   Table,
   theme,
 } from 'antd';
+import { useTroughLocations } from '@/hooks/useTroughLocations';
 import { TROUGH_MONITOR_POINTS, getTroughMonitorPoint } from '@/data/trough-monitor-points';
 import {
   buildApiUrl,
@@ -420,11 +421,21 @@ function TemperatureEChart({ option, label }: TemperatureChartProps) {
   return <div ref={containerRef} className="temperature-echart" role="img" aria-label={label} />;
 }
 
+function reportLocationName(names: Record<string, string>, id: string, fallback: string) {
+  const point = getTroughMonitorPoint(id);
+  return point ? names[point.locationId]?.trim() || point.locationName : fallback;
+}
+
 export default function TemperatureTrendReport() {
   const [draftFilters, setDraftFilters] = useState<ReportFilters>(() => createDefaultFilters());
   const [activeFilters, setActiveFilters] = useState<ReportFilters>(() => createDefaultFilters());
   const [queryVersion, setQueryVersion] = useState(0);
-  const [data, setData] = useState<TemperatureTrendPoint[]>([]);
+  const { names } = useTroughLocations();
+  const [rawData, setRawData] = useState<TemperatureTrendPoint[]>([]);
+  const data = useMemo(() => rawData.map((point) => ({
+    ...point,
+    locationName: reportLocationName(names, point.locationId, point.locationName),
+  })), [rawData, names]);
   const [reportLocations, setReportLocations] = useState<ReportLocation[]>([]);
   const [locationsLoading, setLocationsLoading] = useState(!isMockOnly);
   const [queryStatus, setQueryStatus] = useState<QueryStatus>('idle');
@@ -439,10 +450,11 @@ export default function TemperatureTrendReport() {
   const latestRows = useMemo(() => [...data].slice(-6).reverse(), [data]);
   const latestPoint = data[data.length - 1];
   const activeLocationName = useMemo(() => {
-    return data.find((point) => point.locationId === activeFilters.locationId)?.locationName
+    const fallback = rawData.find((point) => point.locationId === activeFilters.locationId)?.locationName
       ?? reportLocations.find((location) => location.id === activeFilters.locationId)?.name
       ?? activeFilters.locationName;
-  }, [activeFilters.locationId, activeFilters.locationName, data, reportLocations]);
+    return reportLocationName(names, activeFilters.locationId, fallback);
+  }, [activeFilters.locationId, activeFilters.locationName, rawData, reportLocations, names]);
   const availableLocations = useMemo(() => {
     const draftLocation = reportLocations.find((location) => location.id === draftFilters.locationId);
 
@@ -670,7 +682,7 @@ export default function TemperatureTrendReport() {
 
     async function loadTrendData() {
       if (isActiveRangeInvalid) {
-        setData([]);
+        setRawData([]);
         setQueryStatus('idle');
         setQueryMessage('');
         return;
@@ -678,7 +690,7 @@ export default function TemperatureTrendReport() {
 
       if (isMockOnly) {
         const rows = queryDocumentTrendData(activeFilters);
-        setData(rows);
+        setRawData(rows);
         setReportLocations((current) =>
           sortReportLocations(mergeReportLocations(current, getReportLocations(rows)))
         );
@@ -703,7 +715,7 @@ export default function TemperatureTrendReport() {
 
         const payload = await response.json() as unknown;
         const rows = normalizeTrendRows(pickTrendRows(payload));
-        setData(rows);
+        setRawData(rows);
         setReportLocations((current) =>
           sortReportLocations(mergeReportLocations(current, getReportLocations(rows)))
         );
@@ -712,7 +724,7 @@ export default function TemperatureTrendReport() {
         if (controller.signal.aborted) return;
 
         const rows = canUseMockData ? queryDocumentTrendData(activeFilters) : [];
-        setData(rows);
+        setRawData(rows);
         setReportLocations((current) =>
           sortReportLocations(mergeReportLocations(current, getReportLocations(rows)))
         );
@@ -831,7 +843,7 @@ export default function TemperatureTrendReport() {
                     value={draftFilters.locationId}
                     options={availableLocations.map((location) => ({
                       value: location.id,
-                      label: location.name,
+                      label: reportLocationName(names, location.id, location.name),
                     }))}
                     onChange={updateLocation}
                     loading={locationsLoading}

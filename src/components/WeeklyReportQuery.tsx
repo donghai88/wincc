@@ -1,5 +1,6 @@
 'use client';
 
+import { useTroughLocations } from '@/hooks/useTroughLocations';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -271,6 +272,7 @@ const triggerBlobDownload = (blob: Blob, filename: string) => {
 };
 
 export default function WeeklyReportQuery() {
+  const { names } = useTroughLocations();
   const defaultWeek = useMemo(() => formatDate(getLastCompletedWeekMonday()), []);
   const [form] = Form.useForm<WeeklyReportFormValues>();
   const [draftWeekMonday, setDraftWeekMonday] = useState(defaultWeek);
@@ -425,7 +427,7 @@ export default function WeeklyReportQuery() {
       width: 150,
       render: (_, row) => (
         <Flex vertical gap={0}>
-          <Text strong>{row.locationName}</Text>
+          <Text strong>{names[getTroughMonitorPoint(row.locationId)?.locationId ?? ""] ?? row.locationName}</Text>
           <Text type="secondary">{row.locationId}</Text>
         </Flex>
       ),
