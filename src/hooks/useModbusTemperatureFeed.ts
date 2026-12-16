@@ -26,7 +26,7 @@ const MOCK_SOCKET_BREAK_MESSAGE = '数据连接中断';
 const MOCK_SOCKET_RETRY_MESSAGE = '正在重连';
 const WS_RETRY_MESSAGE = '正在重连';
 
-/** 基准温度。名称从监控点表取，避免和 loc_1～loc_13 再各写一份。 */
+/** 基准温度。名称从监控点表取，避免和 loc_1～loc_37 再各写一份。 */
 const MOCK_BASE_TEMP_BY_ID: Record<string, number> = {
   loc_1: 106.2,
   loc_2: 86.9,
