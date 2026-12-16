@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, LoaderCircle, Play, RotateCw, VideoOff } from 'lucide-react';
+import { AlertTriangle, LoaderCircle, Maximize, X, Play, RotateCw, VideoOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { isMockOnly, buildFlvProxyWsUrl } from '@/lib/api-config';
 import {
@@ -50,6 +50,47 @@ export default function ZlMediaKitFlvPlayer({
   wsFlvUrl,
   streamName,
 }: ZlMediaKitFlvPlayerProps) {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    const sync = () => setExpanded(document.fullscreenElement === frame);
+    frame?.addEventListener('fullscreenchange', sync);
+    return () => frame?.removeEventListener('fullscreenchange', sync);
+  }, []);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (document.fullscreenElement === frameRef.current) {
+        void document.exitFullscreen().catch(() => setExpanded(false));
+      } else {
+        setExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [expanded]);
+
+  async function toggleFullscreen() {
+    const frame = frameRef.current;
+    if (!frame) return;
+    if (document.fullscreenElement === frame) {
+      await document.exitFullscreen();
+    } else if (expanded) {
+      setExpanded(false);
+    } else {
+      try {
+        await frame.requestFullscreen();
+      } catch {
+        // Embedded browsers can deny native fullscreen. Keep the same video in place.
+        setExpanded(true);
+      }
+    }
+  }
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [status, setStatus] = useState<PlayerStatus>(() => {
     if (!active || (!flvUrl && !wsFlvUrl)) return 'unavailable';
@@ -235,13 +276,13 @@ export default function ZlMediaKitFlvPlayer({
   const isError = displayStatus === 'error';
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%', background: '#020405', overflow: 'hidden' }}>
+    <div data-expanded={expanded} ref={frameRef} className={expanded ? 'frame expanded' : 'frame'}>
       <video
         ref={videoRef}
         autoPlay
         muted
         playsInline
-        style={{ width: '100%', height: '100%', display: 'block', objectFit: 'cover', opacity: isPlaying ? 1 : 0 }}
+        style={{ width: '100%', height: '100%', display: 'block', objectFit: expanded ? 'contain' : 'cover', opacity: isPlaying ? 1 : 0 }}
         aria-label={`${streamName} 实时画面`}
       />
 
@@ -290,7 +331,7 @@ export default function ZlMediaKitFlvPlayer({
         <div
           style={{
             position: 'absolute',
-            top: 8,
+            ...(expanded ? { bottom: 12 } : { top: 8 }),
             right: 8,
             display: 'inline-flex',
             alignItems: 'center',
@@ -307,7 +348,75 @@ export default function ZlMediaKitFlvPlayer({
         </div>
       )}
 
+      {(expanded || (active && hasSource)) && (
+        <button
+          type="button"
+          className={`expand-control${!expanded && (isPlaying || isMockOnly) ? ' clickable' : ''}`}
+          aria-label={expanded ? '退出全屏' : `全屏查看 ${streamName}`}
+          title={expanded ? '退出全屏 (Esc)' : '全屏查看'}
+          onClick={toggleFullscreen}
+        >
+          <span>{expanded ? <><X size={18} />退出全屏</> : <Maximize size={16} />}</span>
+        </button>
+      )}
+      {expanded && <span className="stream-title">{streamName}</span>}
+
       <style jsx>{`
+        .frame {
+          position: relative;
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          background: #020405;
+        }
+        .frame.expanded {
+          position: fixed;
+          inset: 0;
+          z-index: 10000;
+          background: black;
+        }
+        .expand-control span, .stream-title {
+          position: absolute;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          border: 1px solid #ffffff40;
+          border-radius: 7px;
+          background: #060c14c9;
+          color: white;
+          font-size: 14px;
+        }
+        .expand-control {
+          background: transparent;
+          border: 0;
+          padding: 0;
+          position: absolute;
+          bottom: 7px;
+          right: 8px;
+          width: 30px;
+          height: 30px;
+          cursor: pointer;
+        }
+        .expand-control.clickable {
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          cursor: zoom-in;
+        }
+        .expand-control span { right: 0; bottom: 0; padding: 6px; }
+        .clickable span { bottom: 7px; right: 8px; }
+        .expanded .expand-control span {
+          position: static;
+          padding: 10px 14px;
+        }
+        .expand-control:hover span, .expand-control:focus-visible span {
+          background: #134777;
+          border-color: #70caff;
+        }
+        .expanded .expand-control { top: 16px; right: 16px; bottom: auto; width: auto; height: auto; }
+        .stream-title { top: 16px; left: 16px; padding: 9px 12px; max-width: 50%; }
+        :global(.thermal-camera-card:has([data-expanded="true"])) { transform: none; }
+
         .flv-player-spinner { animation: flvPlayerSpin 1s linear infinite; }
         @keyframes flvPlayerSpin { to { transform: rotate(360deg); } }
       `}</style>
