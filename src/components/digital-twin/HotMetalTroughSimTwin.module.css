@@ -820,3 +820,31 @@
     width: auto;
   }
 }
+
+.viewBar {
+  position: absolute;
+  inset: 14px 12px auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: #a0bace;
+  font-size: 12px;
+}
+.viewBar button, .viewBar select {
+  min-width: 0;
+  background: #0c1c2b;
+  color: #e1f4ff;
+  border: 1px solid #31526a;
+  border-radius: 7px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.viewBar button { flex-shrink: 0; }
+.viewBar button[aria-pressed=true], .pointCell[aria-pressed=true], .pointCell:hover {
+  border-color: #54dafe;
+  background: #0c3145;
+}
+.pointCell { cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+@media (max-width: 1080px) { .viewBar span { display: none; } }
+.pointCell span { color: #d2e4f2; font-size: 12px; }
+.pointCell em { color: #9cb5ca; }

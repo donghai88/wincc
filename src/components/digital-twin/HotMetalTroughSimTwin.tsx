@@ -1,7 +1,10 @@
 'use client';
 
+import TroughLocationManager from '@/components/TroughLocationManager';
+import { useTroughLocations } from '@/hooks/useTroughLocations';
+
 import dynamic from 'next/dynamic';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Clock3,
@@ -11,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import {
+  DONGHUA_CAMERAS,
   TROUGH_MONITOR_POINTS,
   normalizeTroughLocationId,
   resolveTroughAlarmLocationId,
@@ -56,7 +60,7 @@ const cadLayerConfig: LayerConfig = {
 };
 
 const modbusFeedLabels = {
-  mock: '实时数据',
+  mock: '模拟数据',
   connecting: '连接中',
   connected: '实时数据',
   fallback: '备用数据',
@@ -64,19 +68,17 @@ const modbusFeedLabels = {
   retrying: '重连中',
 } as const;
 
-const formatPointLabel = (locationId?: string) => {
-  if (!locationId) return '测点 --';
-  const match = normalizeTroughLocationId(locationId).match(/^loc_(\d+)$/);
-  if (!match) return locationId;
-  return `测点 ${match[1].padStart(2, '0')}`;
-};
-
 export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughSimTwinProps) {
+  const [focus, setFocus] = useState<{slot: number; id?: string}>({slot: 0});
   const activeLayer: SimulationLayer = 'cad';
   const modbusFeed = useModbusTemperatureFeed();
   const businessAlarmFeed = useBusinessAlarmFeed();
   const modbusPoint = modbusFeed.point;
-  const modbusPoints = modbusFeed.points;
+  const locations = useTroughLocations();
+  const modbusPoints = useMemo(() => modbusFeed.points.map(point => ({
+    ...point,
+    locationName: locations.names[normalizeTroughLocationId(point.locationId)] ?? point.locationName,
+  })), [locations.names, modbusFeed.points]);
   const businessAlarm = businessAlarmFeed.alarm;
   const isModbusDisconnected = modbusFeed.status === 'error';
   const isModbusRetrying = modbusFeed.status === 'retrying';
@@ -111,16 +113,16 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
       const live = pointsById.get(monitorPoint.locationId);
       return {
         id: monitorPoint.locationId,
-        label: formatPointLabel(monitorPoint.locationId),
+        slot: monitorPoint.slot,
         temperature: live?.temperature,
         receivedAt: live?.receivedAt,
-        locationName: live?.locationName.trim() || monitorPoint.locationName,
+        locationName: locations.names[monitorPoint.locationId],
         isLive: Boolean(live),
         isLatest: latestLocationId === monitorPoint.locationId,
         isAlarm: alarmLocationId === monitorPoint.locationId,
       };
     })
-  ), [alarmLocationId, latestLocationId, pointsById]);
+  ), [alarmLocationId, latestLocationId, pointsById, locations.names]);
 
   const liveCount = pointRows.filter((row) => row.isLive).length;
 
@@ -165,11 +167,19 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
         <main className={styles.sceneDeck}>
           <HotMetalTroughSimScene
             activeLayer={activeLayer}
-            temperaturePoint={modbusPoint}
-            temperaturePoints={modbusPoints}
-            feedStatus={modbusFeed.status}
-            businessAlarm={businessAlarm}
+            rows={pointRows}
+            focus={focus}
           />
+          <div className={styles.viewBar}>
+            <button type="button" aria-pressed={!focus.slot} onClick={() => setFocus({slot:0})}>全景</button>
+            <select aria-label="摄像头视角" value={focus.slot} onChange={e=>setFocus({slot:Number(e.target.value)})}>
+              <option value={0}>全部 11 路 · 37 个测点</option>
+              {DONGHUA_CAMERAS.map(c => <option key={c.slot} value={c.slot}>
+                {c.flow} · 通道 {String(c.slot).padStart(2,'0')} · {c.ip}
+              </option>)}
+            </select>
+            <span>{focus.slot ? DONGHUA_CAMERAS[focus.slot-1].points.length+' 个测点' : '拖动查看背面与包底'}</span>
+          </div>
 
           <div className={styles.sceneControls} aria-label="三维模型操作提示">
             <span>
@@ -191,7 +201,7 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
           <section className={styles.statusPanel}>
             <div className={styles.panelHeader}>
               <strong>资源状态</strong>
-              <span className={styles.panelHint}>{TROUGH_MONITOR_POINTS.length} 测点总览</span>
+              <TroughLocationManager locations={locations} />
             </div>
 
             <div className={styles.statusStrip} aria-label="连接概览" data-status={isBusinessAlarmActive ? 'alarm' : modbusFeed.status}>
@@ -226,22 +236,25 @@ export default function HotMetalTroughSimTwin({ wincc, onBack }: HotMetalTroughS
               <strong>有数 {liveCount} · 空位 {TROUGH_MONITOR_POINTS.length - liveCount}</strong>
             </div>
 
-            <div className={styles.pointGrid} aria-label="十三测点温度">
+            <div className={styles.pointGrid} aria-label="37 个测点温度">
               {pointRows.map((row) => (
-                <div
+                <button
+                  type="button"
+                  aria-pressed={focus.id === row.id}
+                  onClick={() => setFocus({slot:row.slot, id:row.id})}
                   key={row.id}
                   className={styles.pointCell}
                   data-live={row.isLive ? 'true' : 'false'}
                   data-latest={row.isLatest ? 'true' : 'false'}
                   data-alarm={row.isAlarm ? 'true' : 'false'}
                 >
-                  <span>{row.locationName}</span>
+                  <span title={row.locationName}>{row.locationName}</span>
                   <strong>
                     {row.temperature !== undefined ? row.temperature.toFixed(1) : '--'}
                     <small>°C</small>
                   </strong>
-                  <em>{row.isLive ? row.label : '暂无数据'}</em>
-                </div>
+                  <em>{row.id} · 通道 {String(row.slot).padStart(2,'0')}</em>
+                </button>
               ))}
             </div>
           </section>

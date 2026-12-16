@@ -5,12 +5,7 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { ContactShadows, Grid, Html, Line, OrbitControls, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import type { SimulationLayer } from './HotMetalTroughSimTwin';
-import {
-  TROUGH_MONITOR_POINTS,
-  normalizeTroughLocationId,
-  resolveTroughAlarmLocationId,
-} from '@/data/trough-monitor-points';
-import type { DigitalTwinBusinessAlarm, DigitalTwinTemperaturePoint, ModbusFeedStatus } from '@/types/digital-twin';
+import { ProjectRegions, RegionLabels, type Reading, type RegionFocus } from './DonghuaAnnotations';
 
 const MODEL_PATH = '/cad/donghua.glb';
 const NORMALIZED_SPAN = 13.8;
@@ -25,10 +20,8 @@ const flowCurve = new THREE.CatmullRomCurve3([
 
 export interface HotMetalTroughSimSceneProps {
   activeLayer: SimulationLayer;
-  temperaturePoint?: DigitalTwinTemperaturePoint | null;
-  temperaturePoints?: DigitalTwinTemperaturePoint[];
-  feedStatus?: ModbusFeedStatus;
-  businessAlarm?: DigitalTwinBusinessAlarm | null;
+  rows: Reading[];
+  focus: RegionFocus;
 }
 
 type IndustrialMaterialKey =
@@ -337,278 +330,6 @@ function Label({
   );
 }
 
-interface SurfaceMonitorPoint {
-  /** Stable key shared with the server, e.g. loc_1. */
-  locationId: string;
-  radius: number;
-}
-
-interface SurfaceSample {
-  point: THREE.Vector3;
-  normal: THREE.Vector3;
-}
-
-const SURFACE_MONITOR_POINTS: SurfaceMonitorPoint[] = TROUGH_MONITOR_POINTS.map((monitorPoint) => ({
-  locationId: monitorPoint.locationId,
-  radius: 0.12,
-}));
-
-/**
- * 13 个点铺在沟体四周和沟底：两条长侧壁各 4 个，两端各 1 个，沟底 3 个。
- * 射线从外侧打到朝向自己的面，并只保留靠近外壳的命中，避免穿进内腔。
- */
-function sampleEvenSurfacePoints(model: THREE.Object3D, count: number): SurfaceSample[] {
-  const box = new THREE.Box3().setFromObject(model);
-  const size = new THREE.Vector3();
-  box.getSize(size);
-  if (size.x < 0.001 || size.z < 0.001 || size.y < 0.001) return [];
-
-  const longAxis: 'x' | 'z' = size.x >= size.z ? 'x' : 'z';
-  const crossAxis: 'x' | 'z' = longAxis === 'x' ? 'z' : 'x';
-  const raycaster = new THREE.Raycaster();
-
-  const cast = (origin: THREE.Vector3, direction: THREE.Vector3) => {
-    const dir = direction.clone().normalize();
-    raycaster.set(origin, dir);
-    const hit = raycaster.intersectObject(model, true).find((intersection) => (intersection.object as THREE.Mesh).isMesh && intersection.face);
-    if (!hit?.face) return null;
-    const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
-    if (normal.dot(dir) > -0.45) return null;
-    return { point: hit.point.clone(), normal };
-  };
-
-  const keepOuterShell = (hits: SurfaceSample[], axis: 'x' | 'z', sign: 1 | -1) => {
-    const outside = sign > 0 ? box.max[axis] : box.min[axis];
-    const ranked = hits
-      .map((hit) => ({ hit, depth: Math.abs(hit.point[axis] - outside) }))
-      .sort((left, right) => left.depth - right.depth);
-    const cutoff = ranked[Math.floor(ranked.length * 0.4)]?.depth ?? 1;
-    return ranked.filter((item) => item.depth <= cutoff + 0.2).map((item) => item.hit);
-  };
-
-  const collectSide = (axis: 'x' | 'z', sign: 1 | -1, steps: number) => {
-    const along = axis === longAxis ? crossAxis : longAxis;
-    const hits: SurfaceSample[] = [];
-    for (let step = 0; step < steps; step += 1) {
-      const alongValue = box.min[along] + size[along] * ((step + 0.5) / steps);
-      for (const height of [0.72, 0.84, 0.93]) {
-        const origin = new THREE.Vector3();
-        origin[along] = alongValue;
-        origin.y = box.min.y + size.y * height;
-        origin[axis] = sign > 0 ? box.max[axis] + 3 : box.min[axis] - 3;
-        const direction = new THREE.Vector3();
-        direction[axis] = -sign;
-        const hit = cast(origin, direction);
-        if (hit) hits.push(hit);
-      }
-    }
-    return keepOuterShell(hits, axis, sign);
-  };
-
-  const floorHits: SurfaceSample[] = [];
-  for (let step = 0; step < 14; step += 1) {
-    for (let across = 0; across < 8; across += 1) {
-      const origin = new THREE.Vector3();
-      origin[longAxis] = box.min[longAxis] + size[longAxis] * ((step + 0.5) / 14);
-      origin[crossAxis] = box.min[crossAxis] + size[crossAxis] * ((across + 0.5) / 8);
-      origin.y = box.max.y + 2;
-      const hit = cast(origin, new THREE.Vector3(0, -1, 0));
-      if (!hit || hit.normal.y < 0.65) continue;
-      if (hit.point.y > box.min.y + size.y * 0.85) continue;
-      floorHits.push(hit);
-    }
-  }
-
-  const pickEven = (hits: SurfaceSample[], axis: 'x' | 'z', quota: number) => {
-    const pool = [...hits];
-    const chosen: SurfaceSample[] = [];
-    for (let index = 0; index < quota && pool.length > 0; index += 1) {
-      const target = box.min[axis] + size[axis] * ((index + 0.5) / quota);
-      let bestIndex = 0;
-      let bestDistance = Number.POSITIVE_INFINITY;
-      pool.forEach((hit, hitIndex) => {
-        const distance = Math.abs(hit.point[axis] - target);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestIndex = hitIndex;
-        }
-      });
-      const [hit] = pool.splice(bestIndex, 1);
-      chosen.push(hit);
-    }
-    return chosen;
-  };
-
-  const floorQuota = Math.max(1, Math.round(count * 3 / 13));
-  const endQuota = count >= 8 ? 1 : 0;
-  let sideQuota = Math.floor((count - floorQuota - endQuota * 2) / 2);
-  if (sideQuota < 1) sideQuota = 1;
-
-  const positiveCross = collectSide(crossAxis, 1, 16);
-  const negativeCross = collectSide(crossAxis, -1, 16);
-  const positiveLong = collectSide(longAxis, 1, 8);
-  const negativeLong = collectSide(longAxis, -1, 8);
-  const chosen = [
-    ...pickEven(positiveCross, longAxis, sideQuota),
-    ...pickEven(negativeCross, longAxis, sideQuota),
-    ...pickEven(positiveLong, crossAxis, endQuota),
-    ...pickEven(negativeLong, crossAxis, endQuota),
-    ...pickEven(floorHits, longAxis, floorQuota),
-  ];
-  const used = new Set(chosen);
-  [...floorHits, ...positiveCross, ...negativeCross, ...positiveLong, ...negativeLong].forEach((hit) => {
-    if (chosen.length >= count || used.has(hit)) return;
-    used.add(hit);
-    chosen.push(hit);
-  });
-
-  chosen.sort((left, right) => (
-    left.point[longAxis] - right.point[longAxis] || left.point[crossAxis] - right.point[crossAxis]
-  ));
-  return chosen.slice(0, count);
-}
-
-function ModbusTemperatureSurfaceGrid({
-  point,
-  points,
-  status,
-  alarm,
-  modelRef,
-}: {
-  point: DigitalTwinTemperaturePoint | null;
-  points: DigitalTwinTemperaturePoint[];
-  status: ModbusFeedStatus;
-  alarm: DigitalTwinBusinessAlarm | null;
-  modelRef: React.RefObject<THREE.Group | null>;
-}) {
-  const markerRefs = useRef<Array<THREE.Group | null>>([]);
-  const labelRefs = useRef<Array<THREE.Group | null>>([]);
-  const hasSnapped = useRef(false);
-  const isDisconnected = status === 'error';
-  const isRetrying = status === 'retrying';
-  const isConnectionIssue = isDisconnected || isRetrying;
-  const isAlarm = Boolean(alarm) && !isConnectionIssue;
-  const alarmLocationId = isAlarm ? resolveTroughAlarmLocationId(alarm?.locationName, points) : '';
-  const latestLocationId = point ? normalizeTroughLocationId(point.locationId) : '';
-  // Abnormal highlight must follow the alarm location; otherwise fall back to latest push.
-  const highlightLocationId = alarmLocationId || latestLocationId;
-  const activeMonitorPoint = SURFACE_MONITOR_POINTS.find((monitorPoint) => monitorPoint.locationId === highlightLocationId) ?? null;
-  const alarmColor = '#f97316';
-  const pointByLocationId = useMemo(() => {
-    const map = new Map<string, DigitalTwinTemperaturePoint>();
-    points.forEach((temperaturePoint) => {
-      const locationId = normalizeTroughLocationId(temperaturePoint.locationId);
-      if (!locationId) return;
-      map.set(locationId, temperaturePoint);
-    });
-    return map;
-  }, [points]);
-
-  useFrame(({ camera, size }) => {
-    const model = modelRef.current;
-    const markersReady = markerRefs.current.length >= SURFACE_MONITOR_POINTS.length
-      && markerRefs.current.slice(0, SURFACE_MONITOR_POINTS.length).every(Boolean);
-    if (model && markersReady && !hasSnapped.current) {
-      model.updateWorldMatrix(true, true);
-      const samples = sampleEvenSurfacePoints(model, SURFACE_MONITOR_POINTS.length);
-      samples.forEach((sample, index) => {
-        const marker = markerRefs.current[index];
-        if (!marker) return;
-        marker.position.copy(sample.point).addScaledVector(sample.normal, 0.018);
-        marker.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), sample.normal);
-        marker.userData.surfaceNormal = sample.normal;
-        marker.userData.snapped = true;
-      });
-      hasSnapped.current = samples.length > 0;
-    }
-
-    const candidates = markerRefs.current
-      .map((marker, index) => {
-        if (!marker?.userData.snapped) return null;
-        const normal = marker.userData.surfaceNormal as THREE.Vector3;
-        const cameraDirection = new THREE.Vector3().subVectors(camera.position, marker.getWorldPosition(new THREE.Vector3())).normalize();
-        const projected = marker.getWorldPosition(new THREE.Vector3()).project(camera);
-        return {
-          marker,
-          label: labelRefs.current[index],
-          active: SURFACE_MONITOR_POINTS[index].locationId === activeMonitorPoint?.locationId,
-          eligible: normal.dot(cameraDirection) > 0.05 && projected.z >= -1 && projected.z <= 1 && Math.abs(projected.x) <= 1.15 && Math.abs(projected.y) <= 1.15,
-          x: (projected.x * 0.5 + 0.5) * size.width,
-          y: (-projected.y * 0.5 + 0.5) * size.height,
-          depth: projected.z,
-        };
-      })
-      .filter((candidate): candidate is NonNullable<typeof candidate> => Boolean(candidate))
-      .sort((left, right) => Number(right.active) - Number(left.active) || left.depth - right.depth);
-
-    const occupied: Array<{ x: number; y: number }> = [];
-    candidates.forEach((candidate) => {
-      const hasSpace = occupied.every((position) => Math.hypot(candidate.x - position.x, candidate.y - position.y) >= 88);
-      candidate.marker.visible = candidate.eligible;
-      if (candidate.label) candidate.label.visible = candidate.eligible && hasSpace;
-      if (candidate.eligible && hasSpace) occupied.push(candidate);
-    });
-  });
-
-  return (
-    <group>
-      {SURFACE_MONITOR_POINTS.map((monitorPoint, index) => {
-        const livePoint = pointByLocationId.get(monitorPoint.locationId);
-        const isAlarmPoint = Boolean(alarmLocationId) && monitorPoint.locationId === alarmLocationId;
-        const isLatestPoint = !alarmLocationId && Boolean(latestLocationId) && monitorPoint.locationId === latestLocationId;
-        const active = activeMonitorPoint?.locationId === monitorPoint.locationId;
-        const realTimeTemperature = livePoint?.temperature;
-        const markerColor = isAlarmPoint
-          ? alarmColor
-          : isLatestPoint
-            ? '#5eead4'
-            : realTimeTemperature === undefined
-              ? '#64748b'
-              : '#34d399';
-        return (
-          <group key={monitorPoint.locationId} ref={(node) => { markerRefs.current[index] = node; }} visible={false}>
-            <mesh rotation={[Math.PI / 2, 0, 0]} renderOrder={active ? 14 : 10}>
-              <circleGeometry args={[monitorPoint.radius * 1.7, 32]} />
-              <meshBasicMaterial color={markerColor} transparent opacity={active ? 0.26 : 0.15} depthWrite={false} blending={THREE.AdditiveBlending} />
-            </mesh>
-            <mesh rotation={[Math.PI / 2, 0, 0]} renderOrder={active ? 15 : 11}>
-              <torusGeometry args={[monitorPoint.radius * 1.18, active ? 0.014 : 0.008, 8, 56]} />
-              <meshBasicMaterial color={markerColor} transparent opacity={active ? 0.96 : 0.64} depthWrite={false} blending={THREE.AdditiveBlending} />
-            </mesh>
-            <mesh position={[0, 0.004, 0]} rotation={[Math.PI / 2, 0, 0]} renderOrder={active ? 16 : 12}>
-              <circleGeometry args={[active ? 0.055 : 0.032, 20]} />
-              <meshBasicMaterial color={markerColor} transparent opacity={active ? 0.92 : 0.62} depthWrite={false} blending={THREE.AdditiveBlending} />
-            </mesh>
-            <group ref={(node) => { labelRefs.current[index] = node; }}>
-            <Html position={[0, 0.07, 0]} center distanceFactor={12.5} style={{ pointerEvents: 'none', userSelect: 'none' }}>
-              <div
-                style={{
-                  minWidth: 52,
-                  padding: '9px 7px',
-                  border: `1.5px solid ${markerColor}cc`,
-                  borderRadius: 7,
-                  background: 'rgba(3, 10, 17, 0.92)',
-                  boxShadow: `0 0 18px ${markerColor}38, inset 0 1px 0 rgba(255,255,255,0.08)`,
-                  color: '#f1f7fb',
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  lineHeight: 1,
-                  whiteSpace: 'nowrap',
-                  textAlign: 'center',
-                }}
-              >
-                <strong style={{ color: markerColor, fontSize: 14, fontWeight: 750, letterSpacing: '0.02em', textShadow: '0 1px 8px rgba(255,255,255,0.2)' }}>
-                  {realTimeTemperature === undefined ? '--' : `${realTimeTemperature.toFixed(1)}°C`}
-                </strong>
-              </div>
-            </Html>
-            </group>
-          </group>
-        );
-      })}
-    </group>
-  );
-}
-
 function SceneLoader() {
   return (
     <Html center>
@@ -633,7 +354,7 @@ function useLayerOpacity(activeLayer: SimulationLayer, layer: SimulationLayer, i
   return activeLayer === layer ? 1 : inactive;
 }
 
-function ThermalField({ activeLayer }: HotMetalTroughSimSceneProps) {
+function ThermalField({ activeLayer }: Pick<HotMetalTroughSimSceneProps, 'activeLayer'>) {
   const opacity = useLayerOpacity(activeLayer, 'temperature', 0);
   const groupRef = useRef<THREE.Group>(null);
 
@@ -676,7 +397,7 @@ function ThermalField({ activeLayer }: HotMetalTroughSimSceneProps) {
   );
 }
 
-function PressureContours({ activeLayer }: HotMetalTroughSimSceneProps) {
+function PressureContours({ activeLayer }: Pick<HotMetalTroughSimSceneProps, 'activeLayer'>) {
   const opacity = useLayerOpacity(activeLayer, 'pressure', 0);
   const rings = [
     { radius: 1.1, y: 0.38, value: '0.8kPa' },
@@ -712,7 +433,7 @@ function PressureContours({ activeLayer }: HotMetalTroughSimSceneProps) {
   );
 }
 
-function ErosionSection({ activeLayer }: HotMetalTroughSimSceneProps) {
+function ErosionSection({ activeLayer }: Pick<HotMetalTroughSimSceneProps, 'activeLayer'>) {
   const opacity = useLayerOpacity(activeLayer, 'erosion', 0);
   const groupRef = useRef<THREE.Group>(null);
 
@@ -754,7 +475,7 @@ function ErosionSection({ activeLayer }: HotMetalTroughSimSceneProps) {
   );
 }
 
-function BurdenDistribution({ activeLayer }: HotMetalTroughSimSceneProps) {
+function BurdenDistribution({ activeLayer }: Pick<HotMetalTroughSimSceneProps, 'activeLayer'>) {
   const opacity = useLayerOpacity(activeLayer, 'burden', 0);
   const groupRef = useRef<THREE.Group>(null);
   const particles = useMemo(
@@ -823,7 +544,7 @@ function DroppingParticle({
   );
 }
 
-function FlowField({ activeLayer }: HotMetalTroughSimSceneProps) {
+function FlowField({ activeLayer }: Pick<HotMetalTroughSimSceneProps, 'activeLayer'>) {
   const opacity = useLayerOpacity(activeLayer, 'flow', 0);
   return (
     <group position={[0.9, 0, 0.06]} rotation={[0, -0.14, 0]}>
@@ -864,7 +585,7 @@ function FlowParticles({ opacity }: { opacity: number }) {
   );
 }
 
-function SimulationOverlays({ activeLayer }: HotMetalTroughSimSceneProps) {
+function SimulationOverlays({ activeLayer }: Pick<HotMetalTroughSimSceneProps, 'activeLayer'>) {
   return (
     <group>
       {activeLayer === 'temperature' && <ThermalField activeLayer={activeLayer} />}
@@ -880,14 +601,12 @@ useGLTF.preload(MODEL_PATH);
 
 export default function HotMetalTroughSimScene({
   activeLayer,
-  temperaturePoint = null,
-  temperaturePoints = [],
-  feedStatus = 'mock',
-  businessAlarm = null,
+  rows, focus,
 }: HotMetalTroughSimSceneProps) {
+  const overlay = useRef<SVGSVGElement>(null);
   const cadModelRef = useRef<THREE.Group | null>(null);
 
-  return (
+  return (<>
     <Canvas
       camera={{ position: [13.6, 8.6, 12.8], fov: 42, near: 0.1, far: 140 }}
       shadows
@@ -917,7 +636,7 @@ export default function HotMetalTroughSimScene({
         <group>
           <CadModel modelRef={cadModelRef} />
           <SimulationOverlays activeLayer={activeLayer} />
-          <ModbusTemperatureSurfaceGrid point={temperaturePoint} points={temperaturePoints} status={feedStatus} alarm={businessAlarm} modelRef={cadModelRef} />
+          <ProjectRegions overlay={overlay} focus={focus} />
           <Grid
             position={[0, -0.02, 0]}
             args={[18, 18]}
@@ -964,10 +683,11 @@ export default function HotMetalTroughSimScene({
         }}
         minDistance={2.6}
         maxDistance={46}
-        maxPolarAngle={Math.PI * 0.54}
+        maxPolarAngle={Math.PI * 0.99}
         minPolarAngle={Math.PI * 0.1}
-        target={[0.1, 0.78, -0.08]}
       />
     </Canvas>
+    <RegionLabels overlay={overlay} rows={rows} focus={focus} />
+  </>
   );
 }
