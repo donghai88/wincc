@@ -84,7 +84,8 @@ try {
   record('页面登录与加载', 'passed', baseUrl);
 
   await waitForResponse(page, '设备实时数据', '/device/live', () => page.getByRole('button', { name: '监控中心', exact: true }).click());
-  await waitForResponse(page, '温度趋势', '/temperature/trend', () => page.getByRole('button', { name: '报表分析', exact: true }).click());
+  await waitForResponse(page, '点位列表', '/modbus/location/list', () => page.getByRole('button', { name: '报表分析', exact: true }).click());
+  await waitForResponse(page, '温度趋势', '/temperature/trend', () => page.getByRole('button', { name: '查询', exact: true }).click());
 
   const alarmPage = page.waitForResponse((response) => endpointMatches(response.url(), '/alarm/page'), { timeout: timeoutMs });
   await page.getByRole('button', { name: '告警中心', exact: true }).click();

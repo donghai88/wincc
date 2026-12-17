@@ -2,6 +2,9 @@ import { Vector3 } from 'three';
 import { TROUGH_MONITOR_POINTS } from '@/data/trough-monitor-points';
 
 // 初版按 donghua.glb 归一化后的外壳尺寸和东华示意图描边。坐标为展示标定值，不参与温度计算。
+// 两端标定外沿在 x=-6 与 x=6.91。现场以背面观察角度为准：画面左侧为一流 7 点，右侧为三流 12 点。
+// 一流、三流测区和对应该端的通道视角绕两端中点对调，二流测区和点位编号不动。
+const END_MIRROR_X = (-6 + 6.91) / 2;
 type XYZ = [number, number, number];
 function patch(normal: XYZ, corners: XYZ[]) {
   const vertices = corners.map((p) => new Vector3(...p));
@@ -92,7 +95,7 @@ const faces: Record<number, ReturnType<typeof patch>[]> = {
   29: [wall(4.4, 5.42, -1)],
   30: [wall(5.42, 6.32, -1)],
   31: [floor(5.86, 6.3, -0.86, 0.38)],
-  // 三流包底：现场确认原图 loc2 = 33（右），loc3 = 34（左），32 在下。
+  // 三流包底仍按原图：loc2 = 33 在图纸右侧，loc3 = 34 在图纸左侧，32 在下。两端对调后只换端，不改本流内部左右。
   32: [floor(4.42, 5.16, -0.86, -0.23)],
   33: [floor(4.79, 5.16, -0.23, 0.38)],
   34: [floor(4.42, 4.79, -0.23, 0.38)],
@@ -101,13 +104,43 @@ const faces: Record<number, ReturnType<typeof patch>[]> = {
   37: [floor(5.16, 5.86, -0.86, -0.23)],
 };
 
-export const regions = TROUGH_MONITOR_POINTS.map((p) => ({
-  ...p,
-  faces: faces[Number(p.locationId.slice(4))],
-}));
+function mirrorEndFace(face: ReturnType<typeof patch>) {
+  const vertices = face.vertices.map(
+    (point) => new Vector3(END_MIRROR_X * 2 - point.x, point.y, point.z),
+  );
+  const center = vertices
+    .reduce((sum, point) => sum.add(point), new Vector3())
+    .divideScalar(vertices.length);
+  return {
+    normal: new Vector3(-face.normal.x, face.normal.y, face.normal.z).normalize(),
+    center,
+    vertices,
+  };
+}
 
-// 观察方向分别对应端面、侧壁、底面。视距随画布宽高比调整。
-export const views: [XYZ, XYZ, number][] = [
+function onSiteEnd(id: number, patches: ReturnType<typeof patch>[]) {
+  return id <= 7 || id >= 26 ? patches.map(mirrorEndFace) : patches;
+}
+
+export const regions = TROUGH_MONITOR_POINTS.map((p) => {
+  const id = Number(p.locationId.slice(4));
+  return {
+    ...p,
+    faces: onSiteEnd(id, faces[id]),
+  };
+});
+
+function mirrorEndView(view: [XYZ, XYZ, number]): [XYZ, XYZ, number] {
+  const [target, direction, span] = view;
+  return [
+    [END_MIRROR_X * 2 - target[0], target[1], target[2]],
+    [-direction[0], direction[1], direction[2]],
+    span,
+  ];
+}
+
+// 观察方向分别对应端面、侧壁、底面。视距随画布宽高比调整。通道 1、2、8–11 随两端测区对调。
+const calibratedViews: [XYZ, XYZ, number][] = [
   [[0.46, 3.7, 0], [0.12, 0.24, 1], 16],
   [[-5, 3.8, 0], [-0.92, 0.35, 1], 6],
   [[-4.43, 2.8, -0.2], [0, -1, 0.15], 4],
@@ -121,3 +154,7 @@ export const views: [XYZ, XYZ, number][] = [
   [[4.79, 2.82, -0.23], [0, -1, 0.12], 3.2],
   [[5.51, 2.82, -0.23], [0, -1, 0.12], 3.2],
 ];
+
+export const views = calibratedViews.map((view, slot) =>
+  slot === 1 || slot === 2 || slot >= 8 ? mirrorEndView(view) : view,
+);

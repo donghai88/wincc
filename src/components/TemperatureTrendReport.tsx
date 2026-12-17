@@ -25,7 +25,6 @@ import {
   Table,
   theme,
 } from 'antd';
-import { useTroughLocations } from '@/hooks/useTroughLocations';
 import { TROUGH_MONITOR_POINTS, getTroughMonitorPoint } from '@/data/trough-monitor-points';
 import {
   buildApiUrl,
@@ -104,31 +103,26 @@ const FALLBACK_REPORT_LOCATIONS: ReportLocation[] = TROUGH_MONITOR_POINTS.map((p
   name: point.locationName,
 }));
 
-const formatDateOnly = (date: Date) => {
-  return [
-    date.getFullYear(),
-    pad(date.getMonth() + 1),
-    pad(date.getDate()),
-  ].join('-');
+const MOCK_LOCATION_KEY = 'donghua.mock.locations.v1';
+
+const mockReportLocations = (): ReportLocation[] => {
+  let overrides: Record<string, unknown> = {};
+  try {
+    overrides = JSON.parse(localStorage.getItem(MOCK_LOCATION_KEY) || '{}') as Record<string, unknown>;
+  } catch {
+    overrides = {};
+  }
+
+  return FALLBACK_REPORT_LOCATIONS.map((location) => {
+    const renamed = overrides[location.id];
+    return {
+      id: location.id,
+      name: typeof renamed === 'string' && renamed.trim() ? renamed.trim() : location.name,
+    };
+  });
 };
 
-const getWeekMonday = (date: Date) => {
-  const nextDate = new Date(date);
-  nextDate.setHours(0, 0, 0, 0);
-  const mondayOffset = (nextDate.getDay() + 6) % 7;
-  nextDate.setDate(nextDate.getDate() - mondayOffset);
-  return nextDate;
-};
-
-const getLastCompletedWeekMonday = () => {
-  const monday = getWeekMonday(new Date());
-  monday.setDate(monday.getDate() - 7);
-  return monday;
-};
-
-const buildWeeklyReportQueryUrl = (weekMonday: string) => {
-  return buildApiUrl('/weekly/report/query', { weekMonday });
-};
+const buildLocationListUrl = () => buildApiUrl('/modbus/location/list');
 
 const DOCUMENTED_TREND_ROWS = [
   {
@@ -181,7 +175,7 @@ const createLiveDefaultFilters = (): ReportFilters => {
 
 const createDefaultFilters = (): ReportFilters => {
   // Local mock keeps the documented sample query so bundled rows can render.
-  // Deploy / real API mode queries a recent window and renders whatever /temperature/trend returns.
+  // Deploy / real API mode fills the recent window. Trend is requested after 查询.
   if (isMockOnly) {
     return {
       locationId: DOCUMENTED_TREND_QUERY.locationId,
@@ -281,26 +275,29 @@ const sortReportLocations = (locations: ReportLocation[]) => {
   );
 };
 
-const pickLocationsFromWeeklyPayload = (payload: unknown): ReportLocation[] => {
+const readLocationField = (row: Record<string, unknown>, keys: string[]) => {
+  for (const key of keys) {
+    const value = row[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return '';
+};
+
+const pickLocationsFromListPayload = (payload: unknown): ReportLocation[] => {
   const rows = unwrapApiData(payload);
   if (!Array.isArray(rows) || !rows.every(isRecord)) {
-    throw new Error('周报接口返回结构不符合预期：应为数组');
+    throw new Error('点位列表返回结构不符合预期：应为数组');
   }
 
   const locations = rows.flatMap((row) => {
-    const locationId = typeof row.locationId === 'string' ? row.locationId.trim() : '';
-    const locationName = typeof row.locationName === 'string' ? row.locationName.trim() : '';
-    if (!locationId || !locationName) return [];
-    return [{ id: locationId, name: locationName }];
+    const id = readLocationField(row, ['id', 'locationId']);
+    const name = readLocationField(row, ['name', 'locationName']);
+    if (!id || !name) return [];
+    return [{ id, name }];
   });
 
   return sortReportLocations(mergeReportLocations(locations));
-};
-
-const getReportLocations = (rows: TemperatureTrendPoint[]): ReportLocation[] => {
-  return mergeReportLocations(
-    rows.map((row) => ({ id: row.locationId, name: row.locationName }))
-  );
 };
 
 const buildTemperatureTrendUrl = (filters: ReportFilters) => {
@@ -421,23 +418,18 @@ function TemperatureEChart({ option, label }: TemperatureChartProps) {
   return <div ref={containerRef} className="temperature-echart" role="img" aria-label={label} />;
 }
 
-function reportLocationName(names: Record<string, string>, id: string, fallback: string) {
-  const point = getTroughMonitorPoint(id);
-  return point ? names[point.locationId]?.trim() || point.locationName : fallback;
-}
-
 export default function TemperatureTrendReport() {
   const [draftFilters, setDraftFilters] = useState<ReportFilters>(() => createDefaultFilters());
   const [activeFilters, setActiveFilters] = useState<ReportFilters>(() => createDefaultFilters());
   const [queryVersion, setQueryVersion] = useState(0);
-  const { names } = useTroughLocations();
+  const [hasQueried, setHasQueried] = useState(false);
   const [rawData, setRawData] = useState<TemperatureTrendPoint[]>([]);
+  const [reportLocations, setReportLocations] = useState<ReportLocation[]>([]);
   const data = useMemo(() => rawData.map((point) => ({
     ...point,
-    locationName: reportLocationName(names, point.locationId, point.locationName),
-  })), [rawData, names]);
-  const [reportLocations, setReportLocations] = useState<ReportLocation[]>([]);
-  const [locationsLoading, setLocationsLoading] = useState(!isMockOnly);
+    locationName: reportLocations.find((location) => location.id === point.locationId)?.name || point.locationName,
+  })), [rawData, reportLocations]);
+  const [locationsLoading, setLocationsLoading] = useState(true);
   const [queryStatus, setQueryStatus] = useState<QueryStatus>('idle');
   const [queryMessage, setQueryMessage] = useState('');
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
@@ -450,11 +442,10 @@ export default function TemperatureTrendReport() {
   const latestRows = useMemo(() => [...data].slice(-6).reverse(), [data]);
   const latestPoint = data[data.length - 1];
   const activeLocationName = useMemo(() => {
-    const fallback = rawData.find((point) => point.locationId === activeFilters.locationId)?.locationName
-      ?? reportLocations.find((location) => location.id === activeFilters.locationId)?.name
+    return reportLocations.find((location) => location.id === activeFilters.locationId)?.name
+      ?? rawData.find((point) => point.locationId === activeFilters.locationId)?.locationName
       ?? activeFilters.locationName;
-    return reportLocationName(names, activeFilters.locationId, fallback);
-  }, [activeFilters.locationId, activeFilters.locationName, rawData, reportLocations, names]);
+  }, [activeFilters.locationId, activeFilters.locationName, rawData, reportLocations]);
   const availableLocations = useMemo(() => {
     const draftLocation = reportLocations.find((location) => location.id === draftFilters.locationId);
 
@@ -619,7 +610,6 @@ export default function TemperatureTrendReport() {
 
   useEffect(() => {
     const controller = new AbortController();
-    const weekMonday = formatDateOnly(getLastCompletedWeekMonday());
 
     const applyLocations = (locations: ReportLocation[]) => {
       if (locations.length === 0) return;
@@ -635,7 +625,7 @@ export default function TemperatureTrendReport() {
 
     async function loadReportLocations() {
       if (isMockOnly) {
-        applyLocations(FALLBACK_REPORT_LOCATIONS);
+        applyLocations(mockReportLocations());
         setLocationsLoading(false);
         return;
       }
@@ -643,9 +633,10 @@ export default function TemperatureTrendReport() {
       setLocationsLoading(true);
 
       try {
-        const response = await fetch(buildWeeklyReportQueryUrl(weekMonday), {
+        const response = await fetch(buildLocationListUrl(), {
           method: 'GET',
           headers: { Accept: 'application/json' },
+          cache: 'no-store',
           signal: controller.signal,
         });
 
@@ -654,16 +645,25 @@ export default function TemperatureTrendReport() {
         }
 
         const payload = await response.json() as unknown;
-        const locations = pickLocationsFromWeeklyPayload(payload);
+        const locations = pickLocationsFromListPayload(payload);
         if (locations.length > 0) {
           applyLocations(locations);
+          setDraftFilters((current) => {
+            if (locations.some((location) => location.id === current.locationId)) return current;
+            return { ...current, locationId: locations[0].id, locationName: locations[0].name };
+          });
         } else if (canUseMockData) {
-          applyLocations(FALLBACK_REPORT_LOCATIONS);
+          applyLocations(mockReportLocations());
+        } else {
+          setQueryMessage('点位列表为空');
         }
       } catch (error) {
         if (controller.signal.aborted) return;
         if (canUseMockData) {
-          applyLocations(FALLBACK_REPORT_LOCATIONS);
+          applyLocations(mockReportLocations());
+        } else {
+          setQueryStatus('error');
+          setQueryMessage('点位列表加载失败');
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -681,6 +681,10 @@ export default function TemperatureTrendReport() {
     const controller = new AbortController();
 
     async function loadTrendData() {
+      if (!hasQueried) {
+        return;
+      }
+
       if (isActiveRangeInvalid) {
         setRawData([]);
         setQueryStatus('idle');
@@ -691,9 +695,6 @@ export default function TemperatureTrendReport() {
       if (isMockOnly) {
         const rows = queryDocumentTrendData(activeFilters);
         setRawData(rows);
-        setReportLocations((current) =>
-          sortReportLocations(mergeReportLocations(current, getReportLocations(rows)))
-        );
         setQueryStatus('mock');
         setQueryMessage('');
         return;
@@ -716,18 +717,12 @@ export default function TemperatureTrendReport() {
         const payload = await response.json() as unknown;
         const rows = normalizeTrendRows(pickTrendRows(payload));
         setRawData(rows);
-        setReportLocations((current) =>
-          sortReportLocations(mergeReportLocations(current, getReportLocations(rows)))
-        );
         setQueryStatus('success');
       } catch (error) {
         if (controller.signal.aborted) return;
 
         const rows = canUseMockData ? queryDocumentTrendData(activeFilters) : [];
         setRawData(rows);
-        setReportLocations((current) =>
-          sortReportLocations(mergeReportLocations(current, getReportLocations(rows)))
-        );
         setQueryStatus(canUseMockData ? 'fallback' : 'error');
         setQueryMessage(canUseMockData ? '数据加载异常，已展示备用数据' : '加载失败，请稍后重试');
       }
@@ -736,7 +731,7 @@ export default function TemperatureTrendReport() {
     loadTrendData();
 
     return () => controller.abort();
-  }, [activeFilters, isActiveRangeInvalid, queryVersion]);
+  }, [activeFilters, hasQueried, isActiveRangeInvalid, queryVersion]);
 
   const updateLocation = (locationId: string) => {
     const location = availableLocations.find((item) => item.id === locationId);
@@ -769,10 +764,7 @@ export default function TemperatureTrendReport() {
       periodMinutes: range.periodMinutes,
     };
 
-    // Keep draft/active as distinct objects so a later「查询」is never a React no-op.
     setDraftFilters(nextFilters);
-    setActiveFilters(cloneFilters(nextFilters));
-    setQueryVersion((current) => current + 1);
   };
 
   const submitFilters = () => {
@@ -780,6 +772,7 @@ export default function TemperatureTrendReport() {
       return;
     }
     // Always clone + bump version so identical filters still re-hit /temperature/trend.
+    setHasQueried(true);
     setActiveFilters(cloneFilters(draftFilters));
     setQueryVersion((current) => current + 1);
   };
@@ -843,7 +836,7 @@ export default function TemperatureTrendReport() {
                     value={draftFilters.locationId}
                     options={availableLocations.map((location) => ({
                       value: location.id,
-                      label: reportLocationName(names, location.id, location.name),
+                      label: location.name,
                     }))}
                     onChange={updateLocation}
                     loading={locationsLoading}
@@ -975,7 +968,7 @@ export default function TemperatureTrendReport() {
               variant="outlined"
               title={
                 <div className="chart-title">
-                  <span>平均温度趋势</span>
+                  <span>最高温度趋势</span>
                   <small>{activeLocationName} · {rangeLabel} · {samplingLabel}</small>
                 </div>
               }
@@ -984,14 +977,14 @@ export default function TemperatureTrendReport() {
               <div
                 className="chart-frame"
                 role="img"
-                aria-label={`${activeLocationName}${rangeLabel}平均温度趋势，最新均温 ${summary.latest.toFixed(
+                aria-label={`${activeLocationName}${rangeLabel}最高温度趋势，最新均温 ${summary.latest.toFixed(
                   2
                 )} 摄氏度，平均温度 ${summary.avg.toFixed(2)} 摄氏度`}
               >
                 {data.length > 0 ? (
                   <TemperatureEChart
                     option={chartOption}
-                    label={`${activeLocationName}${rangeLabel}平均温度趋势，最新均温 ${summary.latest.toFixed(
+                    label={`${activeLocationName}${rangeLabel}最高温度趋势，最新均温 ${summary.latest.toFixed(
                       2
                     )} 摄氏度，平均温度 ${summary.avg.toFixed(2)} 摄氏度`}
                   />
